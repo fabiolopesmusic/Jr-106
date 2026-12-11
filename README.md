@@ -9,7 +9,7 @@ like the Juno's panel.
 
 ![Jr-106 panel guide](docs/panel.png)
 
-> **Status:** beta (v0.5). Tested on an SMK-37 Pro. The Elite and MKE-P37 builds are untested.
+> **Status:** beta (v0.7, [what's new](CHANGELOG.md)). Tested on an SMK-37 Pro. The Elite and MKE-P37 builds are untested.
 > Installing custom firmware is **at your own risk**. Keep a backup of your flash, and keep M-VAVE's stock
 > package (V016) at hand to go back.
 
@@ -24,7 +24,7 @@ like the Juno's panel.
 - [The screen](#the-screen)
 - [Effects, arpeggiator and sequencer](#effects-arpeggiator-and-sequencer)
 - [The sound](#the-sound)
-- [Build from source](#build-from-source)
+- [Build from source](#build-from-source) · [Changelog](CHANGELOG.md)
 - [Credits](#credits) · [Licence](#licence) · [Trademarks](#trademarks)
 
 ## Features
@@ -38,7 +38,10 @@ like the Juno's panel.
 - **U group**: 32 slots for your own sounds (WRITE with the BT button)
 - **A Juno panel on the SMK-37**: three knob pages (VCF, DCO, FX), the ADSR on the faders, the Juno's switches
   on the pads, each lit in its section's colour
-- **More than a Juno**: reverb, delay, drive, an INSERT effect, arpeggiator and sequencer (from Felucca)
+- **Values as the Juno's panel reads them**: 0.0 to 10.0, with smooth knob sweeps
+- **Reverb and delay with TYPE / TIME / LEVEL**, as on a Roland System-8: reverb ROOM, HALL or SPRING; delay MONO,
+  PING-PONG, STEREO or ANALOG
+- **More than a Juno**: drive, an INSERT effect, arpeggiator and sequencer (from Felucca)
 
 ## Install
 
@@ -46,7 +49,7 @@ You need an M-VAVE **SMK-37 Pro**, a USB cable and a Mac or PC.
 
 1. **Update the keyboard to M-VAVE's stock firmware V016** with M-VAVE's updater, **M-UPGRADE**, and keep the
    V016 package (`SMK-37 Pro_016.fwsc`): it is your way back.
-2. **Download** the firmware: [**jr106-smk37-pro-v0.5.fwsc**](https://github.com/fabiolopesmusic/Jr-106/releases/download/v0.5/jr106-smk37-pro-v0.5.fwsc) (v0.5 beta; all versions in [Releases](../../releases)).
+2. **Download** the firmware: [**jr106-smk37-pro-v0.7.fwsc**](https://github.com/fabiolopesmusic/Jr-106/releases/download/v0.7/jr106-smk37-pro-v0.7.fwsc) (v0.7 beta; all versions in [Releases](../../releases)).
 3. **Install it with M-Flasher:** connect the keyboard by USB, open M-Flasher, back up the keyboard's flash first,
    then choose the Jr-106 `.fwsc` file and write it.
 4. **Keep the USB cable connected** until the keyboard restarts. It starts on the Jr-106 screen, ready to play.
@@ -80,14 +83,19 @@ The guide at the top of this page shows every control. In detail:
 and the page's name is on the top right of the screen. Turning a knob shows its name, its value and the eight
 bars of the page on the screen for about 1.5 seconds.
 
+Values read **0.0 to 10.0**, like the Juno's sliders (with 128 steps underneath); the switches show their names
+(ROOM, PING-PONG...). Turn slowly, a click at a time, for the finest step; turn faster and the steps grow, so one
+quick turn (about 2 seconds) covers the whole range. The sound follows the knob smoothly: a fast turn of FREQ is a
+sweep, not a staircase.
+
 | Knob | VCF page (orange) | DCO page (red) | FX page (blue) |
 | --- | --- | --- | --- |
 | **K1** | **FREQ**: the cutoff | **DCO LFO**: vibrato depth (LFO → pitch) | **VOLUME**: the overall level |
-| **K2** | **RES**: resonance, up to self-oscillation | **PWM**: pulse width (MAN) or its LFO depth (LFO) | **REVERB**: the reverb send |
-| **K3** | **ENV**: how much the envelope moves the cutoff (its sign: pad 7) | **SUB**: the sub-oscillator level | **REV SIZE**: the reverb's size |
-| **K4** | **KYBD**: keyboard tracking of the cutoff | **NOISE**: the noise level | **DELAY**: the delay send |
-| **K5** | **VCF LFO**: LFO → cutoff | **VCA LEVEL**: the voice's level | **DLY TIME**: the delay time |
-| **K6** | **HPF**: high-pass, 4 positions (0 bass boost, 1 flat, 2, 3) | **PORTA**: portamento (glide) | **DLY FDBK**: the delay feedback |
+| **K2** | **RES**: resonance, up to self-oscillation | **PWM**: pulse width (MAN) or its LFO depth (LFO) | **REV TYPE**: ROOM, HALL or SPRING |
+| **K3** | **ENV**: how much the envelope moves the cutoff (its sign: pad 7) | **SUB**: the sub-oscillator level | **REV LEVEL**: how much reverb |
+| **K4** | **KYBD**: keyboard tracking of the cutoff | **NOISE**: the noise level | **DLY TYPE**: MONO, PING-PONG, STEREO or ANALOG |
+| **K5** | **VCF LFO**: LFO → cutoff | **VCA LEVEL**: the voice's level | **DLY TIME**: 20 ms to 1.4 s |
+| **K6** | **HPF**: high-pass, 4 positions (0 bass boost, 1 flat, 2, 3) | **PORTA**: portamento (glide) | **DLY LEVEL**: how much delay |
 | **K7** | **LFO RATE** | **TUNE**: fine tune, ±50 cents | **DRIVE**: distortion |
 | **K8** | **LFO DELAY**: the LFO fades in after each note | — | **INSERT**: the insert effect (OFF, SOFT, HARD, FOLD, FUZZ, CRUSH, PHASR, FLANG, CHOR) |
 
@@ -126,8 +134,16 @@ With both PULSE and SAW on you hear both waves; with both off, only SUB and NOIS
 | **F3** | SUSTAIN |
 | **F4** | RELEASE |
 
-Moving a fader shows the envelope on the screen, the stage you move highlighted. **FADER BANK** steps through
-the banks: **ENV** → LEVEL → PAN → REV → DLY (in the mixer banks, fader 1 is the Jr-106's track).
+Moving a fader shows the envelope on the screen, the stage you move highlighted.
+
+**The faders pick up the patch's values.** When you load a patch, the faders are probably not where its ADSR is.
+A fader changes the sound only once it reaches the patch's value (moves past it, or comes very close to it),
+so the sound never jumps. Until then the screen shows the patch's envelope in grey, the faders' in amber, and an
+arrow under each fader still to move: **▲** move it up, **▼** move it down. Each fader picks up on its own.
+**Pad 16 (MANUAL)** takes all four at once, from where they stand.
+
+**FADER BANK** steps through the banks: **ENV** → LEVEL → PAN → REV → DLY (in the mixer banks, fader 1 is the
+Jr-106's track).
 
 ### Buttons
 
@@ -145,7 +161,8 @@ the banks: **ENV** → LEVEL → PAN → REV → DLY (in the mixer banks, fader 
 
 ### Keys and wheels
 
-- **37 keys, C3–C6**, velocity-sensitive, play the Jr-106 (6 voices).
+- **37 keys, C3–C6**, play the Jr-106 (6 voices). Like the Juno-106, the sound does not follow velocity: every
+  note plays at full level.
 - **Pitch wheel**: pitch bend (2 semitones unless set otherwise).
 - **Mod wheel**: vibrato from the LFO, like pushing the Juno's bender lever forward; it follows LFO RATE and
   LFO DELAY. Full: about ±¾ semitone.
@@ -191,8 +208,9 @@ Tap **PATCH** (or BT again) to cancel. Writing to a slot replaces what was in it
 - **Top line**: the Jr-106 logo; on the right the knob page (VCF / DCO / FX), or PATCH, WRITE or ENV; the chorus
   mode (CH I, CH II, CH I+II) and ARP when it is on; the battery. Messages (a pad, a button) appear here for a moment.
 - **Red band**: the patch name, with the asterisk when it was changed.
-- **Centre**: the oscilloscope. A knob or fader you move shows large (name, value and the page's bars); in the
-  PATCH and WRITE layers, the 8 patches of the bank.
+- **Centre**: the oscilloscope. A knob you move shows large: its name, its value (0.0–10.0) and the page's bars.
+  A fader shows the envelope: the patch's in grey, the faders' in amber, the arrows of the faders still to pick up.
+  In the PATCH and WRITE layers, the 8 patches of the bank.
 - **Blue band**: GROUP, the model (JUNO-106, JUNO-60 or USER), BANK and the bank-and-number display in red
   7-segment digits, like the Juno's.
 
@@ -200,19 +218,33 @@ Tap **PATCH** (or BT again) to cancel. Writing to a slot replaces what was in it
 
 The Juno sound is dry, as the original; the chorus is the Juno's own effect. On top, from Felucca:
 
-- **FX page (knobs)**: reverb and delay sends, reverb size, delay time and feedback, drive, and the INSERT effect.
-  The **FX** button opens the full effect settings.
+- **Reverb**: K2 chooses the type, each with its own size and damping: **ROOM** (a small room), **HALL**
+  (a large hall) or **SPRING** (a spring tank). K3 sets how much.
+- **Delay**: K4 chooses the type, each with its own feedback: **MONO** (one echo line), **PING-PONG** (the echoes
+  bounce left and right), **STEREO** (two lines, the right one at ¾ of the time: a wide double echo) or **ANALOG**
+  (a bucket-brigade: darker on each repeat, a slow wobble, soft saturation). K5 sets the time (20 ms to 1.4 s; it
+  glides to a new time like a tape echo), K6 how much.
+- **Drive** (K7) and the **INSERT** effect (K8). The **FX** button opens Felucca's effect settings.
 - **Arpeggiator**: pad 15 turns it on, pad 14 holds it. The **ARP** button opens its settings (mode, rate,
   octaves, gate...).
 - **Sequencer**: the **SEQ** button opens it; **SEQ PLAY** and **SEQ REC** start and record.
 
 ## The sound
 
-The voice uses the constants that the [Ultramaster KR-106](https://github.com/kayrockscreenprinting/ultramaster_kr106)
-measured on Juno hardware: the DCO's mix, the VCF's cutoff and resonance curves, the HPF positions, the VCA curve
-(the Juno-60's for groups C and D) and the chorus's delay times and LFO rates. It runs in fixed point on the
-SMK-37's chip. It is a model, not a sample of the Juno: some patches are very close to the hardware, others still
-differ. Reports and recordings are welcome in [Issues](../../issues).
+The voice follows the [Ultramaster KR-106](https://github.com/kayrockscreenprinting/ultramaster_kr106), which was
+measured on Juno hardware:
+
+- **VCF**: the KR-106's model of the 106's filter: a 4-pole cascade (the IR3109) whose resonance loop goes through
+  the BA662's differential pair, as on the hardware, so the resonance lifts the input instead of thinning it, and
+  the self-oscillation is bounded and clean. The filter runs between notes, as the real one: a self-oscillating
+  patch sounds at once.
+- **Juno-106 and Juno-60 curves**: groups A/B use the 106's resonance curve and VCA; groups C/D the Juno-60's
+  resonance curve, VCA, and its envelope's attack and release shapes.
+- **The DCO's mix, the cutoff's DAC curve, the HPF positions and the chorus's times and rates** as the KR-106.
+- **Patch levels** matched to the KR-106's, patch by patch, so moving between patches does not jump in volume.
+
+It runs in fixed point on the SMK-37's chip. It is a model, not a sample of the Juno: some patches are very close
+to the hardware, others still differ. Reports and recordings are welcome in [Issues](../../issues).
 
 ## Build from source
 
@@ -226,7 +258,8 @@ FELUCCA_SLICE=0 FELUCCA_JUNO=1 BOARD=smk37 ./build.sh
 
 The Jr-106 sources are `firmware/src/eng_juno.c` (the voice), `firmware/src/juno_chorus.c` (the chorus),
 `firmware/src/juno_tables.h`, `firmware/src/juno_patches.h` (the patches) and `firmware/src/jr106.c`
-(the panel and the screen). `tools/gen_jr_panel.py` draws the panel guide above. Everything else is Felucca, with
+(the panel and the screen). `tools/jr106/gen_patches.cpp` generates `juno_patches.h` from the KR-106's presets
+(with `j6map.txt` and `level_fix.txt`); `tools/gen_jr_panel.py` draws the panel guide above. Everything else is Felucca, with
 the changes listed in [NOTICE-JR106.md](NOTICE-JR106.md).
 
 ## Credits

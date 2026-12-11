@@ -19,7 +19,7 @@ Jr-106 uses no JUCE code: the KR-106's DSP was re-written in fixed-point C for t
 The KR-106's version (GPL-3.0, no version number given) is used under version 3, so the combined work is
 GPL-3.0-only, as Felucca is.
 
-## New files (Jr-106), November 2026
+## New files (Jr-106), November–December 2026
 
 - `firmware/src/eng_juno.c` — the JUNO engine (DCO, VCF, HPF, VCA)
 - `firmware/src/juno_chorus.c` — the Juno-106 chorus I / II / I+II
@@ -27,11 +27,13 @@ GPL-3.0-only, as Felucca is.
 - `firmware/src/juno_patches.h` — the 256 factory patches, generated from the KR-106's presets
 - `firmware/src/jr106.c` — the panel map and the screens
 - `tools/gen_jr_logo.py` — the logo
+- `tools/jr106/` — the factory patches' generator: `gen_patches.cpp` (built against the KR-106's DSP headers and
+  presets), `j6map.txt` (the Juno-60's SUB / NOISE sliders), `level_fix.txt` (each patch's level against the KR-106)
 - `tools/gen_jr_panel.py` — the panel guide (`docs/panel.svg`, `docs/panel.png`)
 - `docs/screens.png` — the screens, rendered from the firmware's own drawing code
 - `assets/fonts/` — Rajdhani Bold and Unbounded, with their OFL texts
 
-## Felucca files changed by Jr-106, November 2026
+## Felucca files changed by Jr-106, November–December 2026
 
 All the changes are behind `FELUCCA_JUNO` (build with `FELUCCA_JUNO=1`); without it, the build is Felucca's.
 
@@ -44,5 +46,8 @@ All the changes are behind `FELUCCA_JUNO` (build with `FELUCCA_JUNO=1`); without
 What changed, in short: the JUNO engine takes SLICE's place; tracks 2-4 and Felucca's presets are removed in
 the Jr-106 build; the panel and screens follow the Juno-106; the USB name and the splash say "Jr-106";
 the ABOUT / CREDITS screen keeps Felucca's and the KR-106's credits and licence notices.
+Since v0.7 the Jr-106 build also has its own delay (fx.c `jr_delay`: MONO, PING-PONG, STEREO, ANALOG) in place of
+Felucca's tempo delay, keeps the reverb in 32 bits, plays the JUNO engine without velocity (voice.c), and uses two
+unused global ids for the delay's type and time (core.h, params.c).
 
 The exact changes are in the repository's history (`git log`, `git diff b67312c`).

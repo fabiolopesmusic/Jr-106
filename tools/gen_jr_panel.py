@@ -151,7 +151,7 @@ def main():
     pages = [
         ("VCF", P_VCF, ["FREQ", "RES", "ENV", "KYBD", "VCF LFO", "HPF", "LFO RATE", "LFO DELAY"]),
         ("DCO", P_DCO, ["DCO LFO", "PWM", "SUB", "NOISE", "VCA LEVEL", "PORTA", "TUNE", "—"]),
-        ("FX", P_FX, ["VOLUME", "REVERB", "REV SIZE", "DELAY", "DLY TIME", "DLY FDBK", "DRIVE", "INSERT"]),
+        ("FX", P_FX, ["VOLUME", "REV TYPE", "REV LEVEL", "DLY TYPE", "DLY TIME", "DLY LEVEL", "DRIVE", "INSERT"]),
     ]
     for k in range(8):
         cx = KX0 + k * KP
@@ -203,7 +203,8 @@ def main():
         rect(cx - 3, 136, 6, 150, fill="#08090c", stroke=EDGE, sw=1)
         rect(cx - 26, 136 + 150 - 50 - i * 22, 52, 20, fill=CTRL, stroke=INK, sw=1.5, rx=3)
         text(cx, 310, fnames[i], 14, 700, INK, "middle", maxw=FP - 6)
-    text(FX0 - 40, 336, "FADER BANK: ENV (A D S R)  →  LEVEL  →  PAN  →  REV  →  DLY", 12, 500, DIM, maxw=4 * FP)
+    text(FX0 - 40, 336, "A fader takes over once it reaches the patch's value (▲ ▼ on screen).", 12, 500, DIM, maxw=4 * FP)
+    text(FX0 - 40, 354, "FADER BANK: ENV (A D S R)  →  LEVEL  →  PAN  →  REV  →  DLY", 12, 500, DIM, maxw=4 * FP)
 
     # ---- the 12 buttons on the right
     BX0, BP, BW, BH = 1290, 78, 70, 54
@@ -228,7 +229,7 @@ def main():
 
     # ---- the keyboard
     KY, KH = 620, 76
-    text(60, KY - 6, "37 KEYS  C3–C6, velocity: play the Jr-106 (6 voices)", 13, 600, DIM)
+    text(60, KY - 6, "37 KEYS  C3–C6: play the Jr-106 (6 voices, no velocity, as the Juno-106)", 13, 600, DIM)
     kx0, kw = 60, (W - 120) / 22
     for i in range(22):
         rect(kx0 + i * kw, KY + 6, kw - 3, KH, fill="#e9e9ea", rx=4)
@@ -283,7 +284,7 @@ def main():
     text(40, FY, "The screen", 18, 700, INK)
     scr = ["Top: the logo, then the knob page (VCF / DCO / FX), PATCH, WRITE or ENV, the chorus mode and ARP.",
            "Red band: the patch name. An asterisk (*) means the sound was changed since it was loaded, like the Juno's MANUAL.",
-           "Centre: the oscilloscope; a knob or fader you move shows large for 1.5 s (name, value and all eight bars).",
+           "Centre: the oscilloscope; a knob you move shows large (name, value 0.0–10.0, the page's bars); a fader, the envelope.",
            "Blue band: GROUP, the model (JUNO-106 / JUNO-60 / USER), BANK and the 7-segment bank-number display."]
     for i, s in enumerate(scr):
         text(40, FY + 28 + i * 24, s, 15, 400, INK, maxw=W - 80)
