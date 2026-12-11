@@ -8,9 +8,38 @@ static int16_t dly_buf[DLY_LEN] __attribute__((section(".pool")));
 static int16_t cho_buf[CHO_LEN] __attribute__((section(".pool")));
 static const uint16_t REV_COMB[4] = {1116, 1188, 1277, 1356};
 static const uint16_t REV_AP[2] = {556, 441};
-static int16_t rev_comb[1116 + 1188 + 1277 + 1356] __attribute__((section(".pool")));
+/* the reverbs' samples: int16 in Felucca; the Jr-106 keeps them in 32 bits and runs them at RV_G x its send (24 dB):
+ * a Juno patch's send is quiet (its voices leave room for six), and in 16 bits the tail came out a few bits deep,
+ * as much noise as reverb. RV_MUL / RV_TZ: a product shifted (rounded down / towards zero) that fits either way */
+#if FELUCCA_JUNO
+typedef int32_t rv_t;
+#ifndef RV_G
+#define RV_G 16
+#endif
+#define RV_LIM 8388607
+#define RV_MUL(a, b, sh) ((int32_t)(((int64_t)(a) * (b)) >> (sh)))
+#define RV_RND(a, b, sh) ((int32_t)(((int64_t)(a) * (b) + (1 << ((sh) - 1))) >> (sh)))
+static inline int32_t RV_TZ(int32_t a, int32_t b, uint32_t sh)
+{
+    int64_t m = (int64_t)a * b;
+    return (int32_t)((m + ((m >> 63) & ((1 << sh) - 1))) >> sh);
+}
+#else
+typedef int16_t rv_t;
+#define RV_G 1
+#define RV_LIM 32767
+#define RV_MUL(a, b, sh) (((a) * (b)) >> (sh))
+#define RV_RND(a, b, sh) (((a) * (b) + (1 << ((sh) - 1))) >> (sh))
+static inline int32_t RV_TZ(int32_t a, int32_t b, uint32_t sh)
+{
+    int32_t m = a * b;
+    return (m + ((m >> 31) & ((1 << sh) - 1))) >> sh;
+}
+#endif
+#define RV_CLAMP(v) clamp((v), -RV_LIM - 1, RV_LIM)
+static rv_t rev_comb[1116 + 1188 + 1277 + 1356] __attribute__((section(".pool")));
 static union {                          /* ROOM's allpasses; SPRING's allpass chain (int32: no clamps) */
-    int16_t ap[556 + 441];
+    rv_t ap[556 + 441];
     int32_t sp[(556 + 441) / 2];
 } rev_u __attribute__((section(".pool")));
 #define rev_ap (rev_u.ap)
@@ -41,7 +70,7 @@ static struct {
 #define SP_N 10u                         /* allpass stages */
 #define SP_A 2867                        /* their coefficient, Q12 (0.7: Q12 keeps (x - o) * a in 32 bits up to
                                           * |x - o| < 749000, far past any peak the chain reaches) */
-_Static_assert(sizeof rev_comb / 2u >= SP_LEN && sizeof rev_u.sp / 4u >= 4u * (SP_N + 1u), "SPRING in ROOM's buffers");
+_Static_assert(sizeof rev_comb / sizeof rev_comb[0] >= SP_LEN && sizeof rev_u.sp / 4u >= 4u * (SP_N + 1u), "SPRING in ROOM's buffers");
 
 /* HALL (G_RTYPE 2, 1.2): a smooth, dense, stereo reverb, again in ROOM's buffers (its few states and one block
  * of work in the pool, no .bss). ROOM's 4 combs each ring on their own (the metallic tone); here every echo
@@ -67,13 +96,13 @@ _Static_assert(sizeof rev_comb / 2u >= SP_LEN && sizeof rev_u.sp / 4u >= 4u * (S
 #define HL_MOD 8                         /* the taps' swing, samples (read 2 .. 18 samples short of the end) */
 #define HL_LPM 0x69u                     /* the lines with a low-pass */
 #define HL_KD(d) (32767 - (d) * 180)     /* its coefficient (Q15) for DAMP d: none at 0 .. ~1 kHz at 127 */
-#define HL_LOUD 32                       /* a line this loud (two samples' sum) rounds its gain to the nearest */
+#define HL_LOUD (32 * RV_G)              /* a line this loud (two samples' sum) rounds its gain to the nearest */
 #define HL_OUT 4                         /* the outputs' gain: the level of ROOM's tail */
 static const uint16_t HL_LEN[HL_NL] = {467, 509, 547, 593, 631, 673, 709, 743};   /* (+1 each: the mirror) */
 static const uint16_t HL_AP[HL_NAP] = {131, 307};
 static const int16_t HL_APG[HL_NAP] = {11469, 10240};               /* Q14: 0.7, 0.625 */
-_Static_assert(467 + 509 + 547 + 593 + 631 + 673 + 709 + 743 + HL_NL <= sizeof rev_comb / 2u &&
-               131 + 307 <= sizeof rev_u.ap / 2u, "HALL in ROOM's buffers");
+_Static_assert(467 + 509 + 547 + 593 + 631 + 673 + 709 + 743 + HL_NL <= sizeof rev_comb / sizeof rev_comb[0] &&
+               131 + 307 <= sizeof rev_u.ap / sizeof rev_u.ap[0], "HALL in ROOM's buffers");
 _Static_assert(CTL % 2u == 0u && HL_NC + 2u * HL_MOD + 2u < 467u && HL_NC <= 131u, "HALL: one wrap a block at most");
 static struct {                          /* HALL's state (in the pool: no .bss) */
     uint16_t i[HL_NL], d[HL_NAP];        /* the lines' write indices, the diffusers' */
@@ -85,7 +114,7 @@ static struct {                          /* HALL's state (in the pool: no .bss) 
     uint8_t side;                        /* sd holds this block's stereo difference (HALL running) */
     int32_t sd[CTL];                     /* the block's left minus right (mix_block: rev_side_mix) */
     int32_t bx[HL_NC], l[HL_NC], r[HL_NC];   /* the block at half the rate: the diffused send, left, right */
-    int16_t y[HL_NL][HL_NC];             /* the lines' ends, then what goes back into them */
+    rv_t y[HL_NL][HL_NC];                /* the lines' ends, then what goes back into them */
 } hl __attribute__((section(".pool")));
 #define rev_side (hl.sd)
 
@@ -246,12 +275,12 @@ static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *o
     int32_t size = 25000 + song.g[G_RSIZE] * 50, damp = 32767 - song.g[G_RDAMP] * 200;
     for (i = 0; i < n; i++) {
         int32_t a = 0;
-        int16_t *c = rev_comb;
-        int32_t in = mulq15(rev_in[i], 2580);           /* 1/8 at -4 dB: level as before the allpass fix */
+        rv_t *c = rev_comb;
+        int32_t in = mulq15(rev_in[i], 2580) * RV_G;    /* 1/8 at -4 dB: level as before the allpass fix */
         for (k = 0; k < 4u; k++) {
             int32_t o = c[fx.comb_i[k]];
-            fx.comb_lp[k] = o + mulq15(fx.comb_lp[k] - o, 32767 - damp);
-            c[fx.comb_i[k]] = (int16_t)clamp(in + mulq15(fx.comb_lp[k], size), -32768, 32767);
+            fx.comb_lp[k] = o + RV_MUL(fx.comb_lp[k] - o, 32767 - damp, 15);
+            c[fx.comb_i[k]] = (rv_t)RV_CLAMP(in + RV_MUL(fx.comb_lp[k], size, 15));
             if (++fx.comb_i[k] >= REV_COMB[k])
                 fx.comb_i[k] = 0;
             a += o;
@@ -261,13 +290,13 @@ static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *o
         for (k = 0; k < 2u; k++) {
             int32_t o = c[fx.ap_i[k]];
             int32_t v = a + (o >> 1);
-            c[fx.ap_i[k]] = (int16_t)clamp(v, -32768, 32767);
+            c[fx.ap_i[k]] = (rv_t)RV_CLAMP(v);
             a = o - a;                                  /* Freeverb: out = buf - in (o - v is a notch comb) */
             if (++fx.ap_i[k] >= REV_AP[k])
                 fx.ap_i[k] = 0;
             c += REV_AP[k];
         }
-        out[i] += a;
+        out[i] += a / RV_G;
     }
 }
 
@@ -278,7 +307,7 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
     int32_t g = 19661 + (int32_t)s * 85;                /* the loop's gain: 0.6 .. 0.93 */
     int32_t kl = 26000 - song.g[G_RDAMP] * 160;         /* its low-pass: ~9 kHz .. ~1.3 kHz */
     int32_t len = (int32_t)(1323u + ((s * 1323u) >> 7)) << 8, L, L2, L3, f, w;
-    int16_t *ln = rev_comb;
+    rv_t *ln = rev_comb;
     int32_t *ap = rev_u.sp;
     if (!fx.sp_size)
         fx.sp_size = len;
@@ -291,11 +320,10 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
     L3 = (L * 3) >> 2;
     for (i = 0; i < n; i++) {
         uint32_t wp = fx.sp_w, j = (wp & 3u) * (SP_N + 1u);
-        int32_t x = mulq15(rev_in[i], 2580), r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
+        int32_t x = mulq15(rev_in[i], 2580) * RV_G, r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
         int32_t t0 = ln[(wp - (uint32_t)L2) & SP_MASK], t1 = ln[(wp - (uint32_t)L2 - 1u) & SP_MASK];
-        fx.sp_lp += mulq15(r - fx.sp_lp, kl);
-        o = fx.sp_lp * g;
-        x += (o + ((o >> 31) & 32767)) >> 15;           /* towards 0: a loop of floors would hold an offset */
+        fx.sp_lp += RV_MUL(r - fx.sp_lp, kl, 15);
+        x += RV_TZ(fx.sp_lp, g, 15);                    /* towards 0: a loop of floors would hold an offset */
         o = x - fx.sp_hp + fx.sp_he;                    /* the low cut, its step's remainder kept (as */
         fx.sp_he = o & 63;                              /* dc_block): no dead band to hold an offset in the loop */
         fx.sp_hp += o >> 6;
@@ -303,15 +331,15 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
         p = ap[j];                                      /* the chain: ap[j + k], stage k's output 4 samples ago */
         ap[j] = x;
         for (k = 1; k <= SP_N; k++) {                   /* (lossless: bounded by the loop's input, no clamp) */
-            int32_t v = (x - ap[j + k]) * SP_A;         /* towards 0, as the loop's gain: floors would feed */
+            int32_t v = RV_TZ(x - ap[j + k], SP_A, 12); /* towards 0, as the loop's gain: floors would feed */
             o = ap[j + k];                              /* the loop a little offset and noise for ever */
-            x = ((v + ((v >> 31) & 4095)) >> 12) + p;
+            x = v + p;
             p = o;
             ap[j + k] = x;
         }
-        ln[wp & SP_MASK] = (int16_t)clamp(x, -32768, 32767);
+        ln[wp & SP_MASK] = (rv_t)RV_CLAMP(x);
         fx.sp_w = (uint16_t)(wp + 1u);
-        out[i] += (t0 + (((t1 - t0) * f) >> 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2;
+        out[i] += ((t0 + RV_MUL(t1 - t0, f, 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2) / RV_G;
     }
 }
 
@@ -341,13 +369,13 @@ static __attribute__((noinline)) void hall_gains(int32_t s)
 }
 
 /* an allpass diffuser over x[0 .. n) from q (its next samples, no wrap): its state rounded towards zero */
-static inline void hall_ap(int16_t *q, int32_t g, int32_t *x, uint32_t n)
+static inline void hall_ap(rv_t *q, int32_t g, int32_t *x, uint32_t n)
 {
     uint32_t i;
     for (i = 0; i < n; i++) {
-        int32_t y = q[i], v = x[i] + sh_tz(y * g, 14);
-        q[i] = (int16_t)clamp(v, -32768, 32767);
-        x[i] = y - ((v * g + 8192) >> 14);
+        int32_t y = q[i], v = x[i] + RV_TZ(y, g, 14);
+        q[i] = (rv_t)RV_CLAMP(v);
+        x[i] = y - RV_RND(v, g, 14);
     }
 }
 /* a line's end over y[0 .. n) from b (no wrap; b[n] is still the line's: its mirror at the end): between b[i]
@@ -355,33 +383,41 @@ static inline void hall_ap(int16_t *q, int32_t g, int32_t *x, uint32_t n)
  * The gain's product: rounded to the nearest while the line is loud (lo 0: the tail decays as it should; a
  * truncation would make it die early, the sooner the quieter), towards zero once it is quiet (lo 1: the last
  * steps of the tail, which then ends in exact silence) */
-static inline void hall_end(const int16_t *b, int32_t f, int16_t *y, uint32_t n, int32_t g, int lo)
+static inline void hall_end(const rv_t *b, int32_t f, rv_t *y, uint32_t n, int32_t g, int lo)
 {
     uint32_t i;
     if (lo)
         for (i = 0; i < n; i++)
-            y[i] = (int16_t)sh_tz((b[i] + (((b[i + 1u] - b[i]) * f + 128) >> 8)) * g, 14);
+            y[i] = (rv_t)RV_TZ(b[i] + RV_RND(b[i + 1u] - b[i], f, 8), g, 14);
     else
         for (i = 0; i < n; i++)
-            y[i] = (int16_t)(((b[i] + (((b[i + 1u] - b[i]) * f + 128) >> 8)) * g + 8192) >> 14);
+            y[i] = (rv_t)RV_RND(b[i] + RV_RND(b[i + 1u] - b[i], f, 8), g, 14);
 }
 /* a line's end over y[0 .. n) from b (no wrap), through the low-pass (kd, Q15; the state *lp and its step's
  * remainder *le), times its gain g (rounded as hall_end's) */
-static inline void hall_end_lp(const int16_t *b, int16_t *y, uint32_t n, int32_t g, int lo, int32_t *lp, int32_t *le,
+static inline void hall_end_lp(const rv_t *b, rv_t *y, uint32_t n, int32_t g, int lo, int32_t *lp, int32_t *le,
                                int32_t kd)
 {
     uint32_t i;
-    int32_t l = *lp, r = *le, e;
+    int32_t l = *lp, r = *le;
+#if FELUCCA_JUNO
+    int64_t e;
+#define HL_LPSTEP() (e = (int64_t)(b[i] - l) * kd + r, r = (int32_t)(e & 32767), l += (int32_t)(e >> 15))
+#else
+    int32_t e;
+#define HL_LPSTEP() (e = (b[i] - l) * kd + r, r = e & 32767, l += e >> 15)
+#endif
     if (lo)
         for (i = 0; i < n; i++) {
-            e = (b[i] - l) * kd + r, r = e & 32767, l += e >> 15;
-            y[i] = (int16_t)sh_tz(l * g, 14);
+            HL_LPSTEP();
+            y[i] = (rv_t)RV_TZ(l, g, 14);
         }
     else
         for (i = 0; i < n; i++) {
-            e = (b[i] - l) * kd + r, r = e & 32767, l += e >> 15;
-            y[i] = (int16_t)((l * g + 8192) >> 14);
+            HL_LPSTEP();
+            y[i] = (rv_t)RV_RND(l, g, 14);
         }
+#undef HL_LPSTEP
     *lp = l;
     *le = r;
 }
@@ -402,7 +438,7 @@ static inline void hall_end_lp(const int16_t *b, int16_t *y, uint32_t n, int32_t
 #define HL_LFO ((uint32_t)(0.37 * CTL / FS * 4294967296.0))   /* the drift: 0.37 Hz (even lines), 0.74 Hz (odd) */
 static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
-    int16_t *b = rev_comb, *a = rev_ap;
+    rv_t *b = rev_comb, *a = rev_ap;
     uint32_t i, k, s, m, d;
     int32_t kd = HL_KD(song.g[G_RDAMP]);
     int32_t xp = hl.x, hp = hl.hp, he = hl.he, mp = hl.m, sp = hl.s;
@@ -412,7 +448,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
     for (i = 0; i < HL_NC; i++) {
         int32_t x = (xp + 2 * rev_in[2u * i] + rev_in[2u * i + 1u]) >> 2, v;   /* every other sample, 1 2 1 */
         xp = rev_in[2u * i + 1u];
-        x = mulq15(clamp(x, -262143, 262143), 2580);    /* (ROOM's level) */
+        x = mulq15(clamp(x, -262143, 262143), 2580) * RV_G;   /* (ROOM's level) */
         v = x - hp + he;                                /* the low cut, its step's remainder kept */
         he = v & 31;
         hp += v >> 5;
@@ -459,14 +495,14 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         p0 = y2 + y3 + y5, p1 = y3 + y4 + y6, p2 = y4 + y5 + y7, p3 = y5 + y6 + y1;
         p4 = y6 + y7 + y2, p5 = y7 + y1 + y3, p6 = y1 + y2 + y4;
         y0 += t;
-        hl.y[0][i] = (int16_t)clamp(t + x, -32768, 32767);   /* (+ the send: signs spread over the rows) */
-        hl.y[1][i] = (int16_t)clamp(2 * p0 + y1 - y0 + x, -32768, 32767);
-        hl.y[2][i] = (int16_t)clamp(2 * p1 + y2 - y0 + x, -32768, 32767);
-        hl.y[3][i] = (int16_t)clamp(2 * p2 + y3 - y0 + x, -32768, 32767);
-        hl.y[4][i] = (int16_t)clamp(2 * p3 + y4 - y0 + x, -32768, 32767);
-        hl.y[5][i] = (int16_t)clamp(2 * p4 + y5 - y0 + x, -32768, 32767);
-        hl.y[6][i] = (int16_t)clamp(2 * p5 + y6 - y0 + x, -32768, 32767);
-        hl.y[7][i] = (int16_t)clamp(2 * p6 + y7 - y0 - x, -32768, 32767);
+        hl.y[0][i] = (rv_t)RV_CLAMP(t + x);   /* (+ the send: signs spread over the rows) */
+        hl.y[1][i] = (rv_t)RV_CLAMP(2 * p0 + y1 - y0 + x);
+        hl.y[2][i] = (rv_t)RV_CLAMP(2 * p1 + y2 - y0 + x);
+        hl.y[3][i] = (rv_t)RV_CLAMP(2 * p2 + y3 - y0 + x);
+        hl.y[4][i] = (rv_t)RV_CLAMP(2 * p3 + y4 - y0 + x);
+        hl.y[5][i] = (rv_t)RV_CLAMP(2 * p4 + y5 - y0 + x);
+        hl.y[6][i] = (rv_t)RV_CLAMP(2 * p5 + y6 - y0 + x);
+        hl.y[7][i] = (rv_t)RV_CLAMP(2 * p6 + y7 - y0 - x);
     }
     b = rev_comb;
     for (k = 0; k < HL_NL; k++) {                       /* back into the lines (and the mirror after a wrap) */
@@ -476,7 +512,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         b += HL_LEN[k] + 1u;
     }
     for (i = 0; i < HL_NC; i++) {                       /* back to 44.1 kHz, between samples */
-        int32_t mm = (hl.l[i] + hl.r[i]) * HL_OUT, ss = (hl.l[i] - hl.r[i]) * HL_OUT;
+        int32_t mm = (hl.l[i] + hl.r[i]) * HL_OUT / RV_G, ss = (hl.l[i] - hl.r[i]) * HL_OUT / RV_G;
         out[2u * i] += (mp + mm) >> 1;
         out[2u * i + 1u] += mm;
         rev_side[2u * i] = (sp + ss) >> 1;
@@ -492,9 +528,10 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
 static void rev_clear(void)
 {
     uint32_t i;
-    for (i = 0; i < sizeof rev_comb / 2u; i++)
+    for (i = 0; i < sizeof rev_comb / sizeof rev_comb[0]; i++)
         rev_comb[i] = 0;
-    for (i = 0; i < sizeof rev_u.ap / 2u; i++)          /* (int16: 997 of them, an odd count the int32 view misses one of) */
+    for (i = 0; i < sizeof rev_u.ap / sizeof rev_u.ap[0]; i++)   /* (int16: 997 of them, an odd count the int32 view
+                                                                 * misses one of) */
         rev_u.ap[i] = 0;
     for (i = 0; i < 4u; i++)
         fx.comb_lp[i] = 0;
@@ -555,6 +592,94 @@ static __attribute__((noinline)) void rev_switch(const int32_t *rev_in, int32_t 
 }
 
 /* process the three buses for one block; sends in, wet stereo-equal out */
+#if FELUCCA_JUNO
+/* Jr-106's delay (the FX page: DLY TYPE, DLY TIME, the part's DLY send as its LEVEL), in place of the tempo delay.
+ * G_JDTYPE / G_JDTIME (params.c: the inert ids of the old GM drum part, kept by projects and the autosave).
+ *   MONO       one line, up to 1.49 s, its feedback low-passed (as Felucca's)
+ *   PING-PONG  two lines crossed: the echoes go left, right, left .. (each line up to 0.74 s: half the memory each)
+ *   STEREO     two lines, the right one at 3/4 of the left's time, each its own feedback: a wide double echo
+ *   ANALOG     one line as a bucket brigade: darker each pass, a slow wobble on its time, a soft clip in the loop
+ * Each type has its feedback fixed (as the System-8: TYPE, TIME, LEVEL). TIME 0..127: 20 ms .. 1.4 s (exponential);
+ * it glides to a new value (a tape's pitch bend, no click). The lines in 16 bits hold the send x 2 (12 dB over
+ * Felucca's: the Juno's sends are quiet), soft-kneed above 24000. jdly_side: the left minus right half, which mix_block
+ * adds to the left and takes from the right (as HALL's rev_side) */
+static const int16_t JD_FB[4] = {13107, 14746, 13107, 17039};   /* 0.40, 0.45, 0.40, 0.52 */
+static const int16_t JD_LP[4] = {20000, 18000, 20000, 7000};    /* the feedback's low-pass, Q15 (~6 kHz .. ~1.2 kHz) */
+static int32_t jdly_side[CTL];
+static uint8_t jdly_on;                                 /* jdly_side holds this block's (a stereo type ran) */
+static struct { int32_t t, lp[2], ph; uint8_t type; } jd;   /* t: the time (Q8 samples, gliding); ph: ANALOG's wobble */
+static uint32_t jd_samples(int32_t v)                   /* TIME 0..127 -> samples: 882 x 70^(v / 127) */
+{
+    static const uint16_t T8[9] = {882, 1499, 2548, 4331, 7362, 12512, 21265, 36143, 61428};   /* 882 x 70^(k / 8) */
+    int32_t x = clamp(v, 0, 127) * 8, i = x / 127, f = ((x % 127) << 8) / 127;
+    return i >= 8 ? 61428u : (uint32_t)(T8[i] + (((T8[i + 1] - T8[i]) * f) >> 8));
+}
+static inline int32_t jd_read(uint32_t base, uint32_t mask, uint32_t w, int32_t t)   /* a line, t (Q8) behind w */
+{
+    uint32_t d = (uint32_t)t >> 8;
+    int32_t f = t & 255, a = dly_buf[base + ((w - d) & mask)], b = dly_buf[base + ((w - d - 1u) & mask)];
+    return a + (((b - a) * f) >> 8);
+}
+static inline int16_t jd_store(int32_t x)
+{
+    return (int16_t)clamp(soft_knee(x, 24000), -32767, 32767);
+}
+static __attribute__((noinline)) void jr_delay(const int32_t *dly_in, int32_t *wet, uint32_t n)
+{
+    uint32_t i, ty = (uint32_t)clamp(song.g[G_JDTYPE], 0, 3), two = ty == 1u || ty == 2u;
+    uint32_t mask = two ? 32767u : 65535u;
+    int32_t target = (int32_t)jd_samples(song.g[G_JDTIME]) << 8, fb = JD_FB[ty], kl = JD_LP[ty];
+    if (two && target > (32700 << 8))
+        target = 32700 << 8;
+    if (ty != jd.type) {                                /* another type: the lines start from silence */
+        for (i = 0; i < DLY_LEN; i++)
+            dly_buf[i] = 0;
+        jd.lp[0] = jd.lp[1] = 0;
+        jd.type = (uint8_t)ty;
+        jd.t = target;
+    }
+    if (!jd.t)
+        jd.t = target;
+    jdly_on = (uint8_t)two;
+    for (i = 0; i < n; i++) {
+        uint32_t w = fx.dly_w;
+        int32_t x = dly_in[i] << 1, a, b, t;
+        jd.t += clamp(target - jd.t, -64, 64);          /* the glide: at most 1/4 sample a sample */
+        t = jd.t;
+        if (ty == 3u) {                                 /* ANALOG: the wobble, +-0.6 ms at 0.6 Hz */
+            jd.ph += 58434;
+            t += (osc_sine((uint32_t)jd.ph << 0) * 27) >> 7;
+        }
+        t = clamp(t, 16 << 8, (int32_t)(mask - 2u) << 8);
+        if (!two) {
+            a = jd_read(0, mask, w, t);
+            jd.lp[0] += mulq15(a - jd.lp[0], kl);
+            b = mulq15(jd.lp[0], fb);
+            if (ty == 3u)
+                b = softclip(b);                        /* the BBD's loop: it saturates softly */
+            dly_buf[w & mask] = jd_store(x + b);
+            wet[i] += mulq15(ty == 3u ? jd.lp[0] : a, 13926);   /* x 0.85 (the line holds x 2) */
+        } else {
+            int32_t tr = ty == 2u ? (t * 3) >> 2 : t;   /* STEREO: the right at 3/4 */
+            a = jd_read(0, mask, w, t);                 /* the left line's end */
+            b = jd_read(32768u, mask, w, tr);           /* the right's */
+            jd.lp[0] += mulq15(a - jd.lp[0], kl);
+            jd.lp[1] += mulq15(b - jd.lp[1], kl);
+            if (ty == 1u) {                             /* PING-PONG: the input into the left; each into the other */
+                dly_buf[w & mask] = jd_store(x + mulq15(jd.lp[1], fb));
+                dly_buf[32768u + (w & mask)] = jd_store(mulq15(jd.lp[0], fb));
+            } else {
+                dly_buf[w & mask] = jd_store(x + mulq15(jd.lp[0], fb));
+                dly_buf[32768u + (w & mask)] = jd_store(x + mulq15(jd.lp[1], fb));
+            }
+            wet[i] += mulq15(a + b, 6963);              /* the mid: (l + r) / 2 x 0.85 / 2 */
+            jdly_side[i] = mulq15(a - b, 6963);         /* the side */
+        }
+        fx.dly_w = w + 1u;
+    }
+}
+#endif
+
 static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t *rev_in, int32_t *wet,
                      uint32_t n)
 {
@@ -566,8 +691,14 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
     if (pf.ew1 && fb < THR_FB)
         fb += mulq16(THR_FB - fb, (uint32_t)pf.ew1 << 1);   /* ECHO THROW (perform.c): more feedback while held, 0.7
                                                              * at most (the loop's gain below 1: it never runs away) */
+#if FELUCCA_JUNO
+    (void)dl, (void)fb, (void)col, (void)dmix;         /* (Jr-106: jr_delay) */
+#endif
     for (i = 0; i < n; i++) {
-        int32_t y = 0, x, r;
+        int32_t y = 0, r;
+#if !FELUCCA_JUNO
+        int32_t x;
+#endif
         /* chorus: modulated short delay, 5..15 ms */
         cho_buf[fx.cho_w & (CHO_LEN - 1u)] = (int16_t)clamp(cho_in[i] >> 1, -32768, 32767);
         fx.cho_ph += cinc;
@@ -579,6 +710,7 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
             y += (c0 + (((c1 - c0) * f) >> 8)) << 1;
         }
         fx.cho_w++;
+#if !FELUCCA_JUNO
         /* delay with a low-passed feedback */
         x = dly_buf[(fx.dly_w - dl) & (DLY_LEN - 1u)];
         fx.dly_lp += mulq15(x - fx.dly_lp, col);
@@ -586,8 +718,12 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
             (int16_t)clamp((dly_in[i] >> 1) + mulq15(fx.dly_lp, fb), -32768, 32767);
         fx.dly_w++;
         y += mulq15(x << 1, dmix);
+#endif
         wet[i] = y;
     }
+#if FELUCCA_JUNO
+    jr_delay(dly_in, wet, n);                           /* Jr-106: its own delay (above) */
+#endif
     rt = song.g[G_RTYPE];
     rt = rt == 1 || rt == 2 ? rt : 0;
     hl.side = 0;
@@ -1106,6 +1242,14 @@ static void mix_block(int32_t *out, uint32_t n)
     fx_buses(send_c, send_d, send_r, wet, n);
     if (hl.side)
         rev_side_mix(mix_l, mix_r, n);                  /* HALL: stereo */
+#if FELUCCA_JUNO
+    if (jdly_on) {                                      /* Jr-106's delay, a stereo type: its side */
+        for (i = 0; i < n; i++) {
+            mix_l[i] += jdly_side[i];
+            mix_r[i] -= jdly_side[i];
+        }
+    }
+#endif
     if (scope_mix)
         scope_take_mix(n);
     if (perf) {

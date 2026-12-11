@@ -17,7 +17,7 @@
 #define FELUCCA_JUNO 1           /* Jr-106: the JUNO engine (eng_juno.c), engine 13, in SLICE's place */
 #endif
 #ifndef JR106_VERSION
-#define JR106_VERSION "v0.5"      /* Jr-106: what the splash and ABOUT show (Felucca stays in the credits) */
+#define JR106_VERSION "v0.7"      /* Jr-106: what the splash and ABOUT show (Felucca stays in the credits) */
 #endif
 #ifndef FELUCCA_SLICE
 #define FELUCCA_SLICE (!FELUCCA_JUNO)         /* the SLICE engine (eng_slice.c), engine 13; FELUCCA_SLICE=0 builds without it */
@@ -100,6 +100,10 @@ enum {                          /* global parameters */
                                  * the import of an old project reads them: proj_drums_to_part) */
     G_COUNT
 };
+#if FELUCCA_JUNO
+#define G_JDTYPE G_DRLVL                /* Jr-106: its delay's TYPE (fx.c jr_delay) and TIME, in the old GM drum part's */
+#define G_JDTIME G_DRREV                /* inert ids (kept by projects and the autosave) */
+#endif
 
 /* stored parameters of an older layout -> today's P_* order. A store keeps np = the P_COUNT it was
  * written with; common parameters are only ever added just before P_E0, so the first np - 8 are

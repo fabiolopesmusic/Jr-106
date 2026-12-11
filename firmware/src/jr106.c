@@ -6,8 +6,13 @@
  *   K1..K8      three pages, PAD 1 (KNOBS) or KNOB BANK cycles them, each with its colour:
  *               VCF (orange): FREQ RES ENV KYBD VCF-LFO HPF LFO-RATE LFO-DELAY
  *               DCO (red):    DCO-LFO PWM SUB NOISE VCA-LEVEL PORTA TUNE (K8 empty)
- *               FX (blue):    VOLUME REVERB REV-SIZE DELAY DLY-TIME DLY-FDBK DRIVE INSERT
- *   FADER 1..4  ENV bank: the selected track's A D S R; FADER BANK: ENV -> LEVEL -> PAN -> REV -> DLY (main.c)
+ *               FX (blue):    VOLUME REV-TYPE REV-LEVEL DLY-TYPE DLY-TIME DLY-LEVEL DRIVE INSERT
+ *               Continuous values read 0.0 .. 10.0, as the Juno's panel (the 128 steps underneath); the Jr-106's own
+ *               acceleration (jr_kaccel: a click at a time, a step; a turn in ~1.8 s, the whole travel) and the values
+ *               gliding to where the knob put them (jr_glide)
+ *   FADER 1..4  ENV bank: the selected track's A D S R, each taking over once it reaches the patch's value (the
+ *               envelope view: the patch's in grey, the faders' in colour, an arrow on each fader still to move);
+ *               FADER BANK: ENV -> LEVEL -> PAN -> REV -> DLY (main.c)
  *   PADS        SWITCHES layer: KNOBS RANGE GROUP PULSE SAW PWM-LFO/MAN ENV+/- ENV/GATE | CHORUS OFF I II I+II,
  *               LFO TRIG, HOLD, ARP, MANUAL. PATCH layer (PATCH tapped): top row = BANK, bottom row = NUMBER,
  *               OCT- / OCT+ = the group (A B: Juno-106, C D: Juno-60, U: the user's)
@@ -18,7 +23,7 @@
  * ENV amount (signed), P_LD_PIT / P_LD_FLT / P_LD_SHP the LFO depths (DCO, VCF, PWM in LFO mode), P_LRATE, P_LFADE
  * (the DELAY), P_LEVEL, P_GLIDE, P_TRANS (RANGE), P_CHOR (the chorus, eng_juno.c JUNO_CHO), P_FTYPE (VCA: 0 ENV,
  * 1 GATE, eng_juno.c juno_amp), P_LTRIG, P_AHOLD, P_AMODE; the FX page: P_REV, P_DLY, P_DIST, P_ITYPE and the
- * globals G_RSIZE, G_DTIME, G_DFDBK.
+ * globals G_RTYPE (with its size and damping fixed per type), G_JDTYPE, G_JDTIME (fx.c jr_delay).
  * Patches: 0..255 the factory ones (eng_juno.c JUNO_PRESETS: A/B the Juno-106's, C/D the Juno-60's), 256..287 the
  * U group, Felucca's 32 user slots (upreset.c) holding JUNO sounds: U11..U48. */
 #if (BOARD_SMK37 || defined(JR_HOST)) && FELUCCA_JUNO
@@ -38,7 +43,6 @@ static int16_t jr_host_fader[4];
 #define JR_FADER(i) fm1_in.fader[i]
 #endif
 #include "jr_logo.h"                                 /* tools/gen_jr_logo.py: the striped JR-106 */
-static int32_t accel(uint32_t role, int32_t s, int32_t range);   /* (ui_input.c) */
 static int up_store(uint32_t k, const char *name);  /* (upreset.c) */
 static int jr_user_info(uint32_t k, char *name);    /* (upreset.c: 1 = slot k holds a JUNO sound, its name) */
 
@@ -61,7 +65,13 @@ static const char *const JR_NV[8] = {"FREQ", "RES", "ENV", "KYBD", "VCF LFO", "H
 static const uint8_t JR_IV[8] = {P_E4, P_E5, P_ED_FLT, P_E7, P_LD_FLT, P_E6, P_LRATE, P_LFADE};
 static const char *const JR_ND[8] = {"DCO LFO", "PWM", "SUB", "NOISE", "VCA LEVEL", "PORTA", "TUNE", ""};
 static const uint8_t JR_ID[8] = {P_LD_PIT, P_E1, P_E2, P_E3, P_LEVEL, P_GLIDE, 0, 0};
-static const char *const JR_NF[8] = {"VOLUME", "REVERB", "REV SIZE", "DELAY", "DLY TIME", "DLY FDBK", "DRIVE", "INSERT"};
+static const char *const JR_NF[8] = {"VOLUME", "REV TYPE", "REV LEVEL", "DLY TYPE", "DLY TIME", "DLY LEVEL", "DRIVE",
+                                     "INSERT"};
+/* REV TYPE: ROOM HALL SPRING (G_RTYPE 0, 2, 1), each with its size and damping fixed (as the System-8's types) */
+static const char *const JR_RTN[3] = {"ROOM", "HALL", "SPRING"};
+static const uint8_t JR_RTG[3] = {0, 2, 1}, JR_RSZ[3] = {60, 85, 70}, JR_RDP[3] = {70, 60, 45};
+static uint8_t jr_caught, jr_fpos[4] = {0xFF, 0xFF, 0xFF, 0xFF};   /* the faders that took over the ADSR; where they stand */
+static uint16_t jr_caught_of = 0xFFFF;                           /* .. for this patch (another one: none) */
 
 static int jr_track(void) { return eng_idx(TSEL->eng_req) == ENGI_JUNO; }
 static int jr_active(void)
@@ -69,6 +79,7 @@ static int jr_active(void)
     return jr_track() && ui.home && !ui.menu && !ui.confirm && !ui.layer && !ui.ly && !name_on();
 }
 static int jr_pwm_lfo(const track_t *t) { return t->p[P_LD_SHP] != 0; }   /* PWM in LFO mode */
+static int32_t jr_rtype(void) { return song.g[G_RTYPE] == 2 ? 1 : song.g[G_RTYPE] == 1 ? 2 : 0; }   /* JR_RTN's */
 
 /* the patch the track plays: a factory one (0..255) or a U slot (256..) */
 static uint32_t jr_cur(const track_t *t)
@@ -104,6 +115,18 @@ static void jr_say(const char *name, const param_desc_t *d, int32_t v)
     str_cpy(jr_val + str_len(jr_val), unit, sizeof jr_val - str_len(jr_val));
     str_cpy(jr_name, name, sizeof jr_name);
 }
+/* .. a continuous one, as the Juno's panel reads: v in [lo, hi] as 0.0 .. 10.0 */
+static void jr_say10(const char *name, int32_t v, int32_t lo, int32_t hi)
+{
+    int32_t t = hi > lo ? ((clamp(v, lo, hi) - lo) * 200 / (hi - lo) + 1) / 2 : 0;   /* tenths, rounded */
+    char *p = jr_val;
+    fmt_int(p, t / 10);
+    p += str_len(p);
+    *p++ = '.';
+    *p++ = (char)('0' + t % 10);
+    *p = 0;
+    str_cpy(jr_name, name, sizeof jr_name);
+}
 
 static void jr_put(track_t *t, uint32_t id, int32_t v)
 {
@@ -116,37 +139,164 @@ static void jr_put(track_t *t, uint32_t id, int32_t v)
     ui.force = 1;
 }
 
-/* a track parameter: s detents (accelerated), within [lo, hi] (lo > min: the depths, one way only) */
-static void jr_step(track_t *t, const char *name, uint32_t id, int32_t s, uint32_t role, int32_t lo)
+/* the knobs' acceleration, the Jr-106's own (the SMK-37's knobs: ~23 detents a turn). By the time a detent takes
+ * (smoothed over the last few): a click at a time (160 ms or more) moves one step, the finest; faster, the steps per
+ * detent grow evenly up to 8 at 40 ms: a turn in ~1.8 s (80 ms a detent, x 5.7) covers a 0..127 value, 1.5 s a bit
+ * more, 2.5 s about 60 %. Scaled to the value's range (the same turn covers ENV's 0..64 and VOLUME's 0..1023), the
+ * fractions kept (no rounding lost on a slow turn); a pause (400 ms) or a reversal starts over at one step */
+#define JR_KNEW 400u
+static uint32_t jr_kms[8];             /* the ms of each knob's last detent */
+static uint16_t jr_kper[8];            /* its ms a detent (smoothed; JR_KNEW: a new turn) */
+static int32_t jr_kfrac[8];            /* the step's fraction carried over (Q8) */
+static int32_t jr_kaccel(uint32_t j, int32_t s, int32_t range)
+{
+    uint32_t now = fm1_ms, a = (uint32_t)(s < 0 ? -s : s), per;
+    int32_t m8, q, n;
+    j &= 7u;
+    if (!s)
+        return 0;
+    per = jr_kms[j] && now - jr_kms[j] < JR_KNEW ? (now - jr_kms[j]) / a : JR_KNEW;
+    if (per >= JR_KNEW || (jr_kfrac[j] > 0 && s < 0) || (jr_kfrac[j] < 0 && s > 0)) {
+        jr_kper[j] = JR_KNEW;                            /* a new turn, or turned back */
+        jr_kfrac[j] = 0;
+    } else
+        jr_kper[j] = (uint16_t)(jr_kper[j] >= JR_KNEW ? per : (jr_kper[j] + 3u * per) / 4u);
+    jr_kms[j] = now;
+    per = jr_kper[j];
+    m8 = per >= 160u ? 256 : per <= 40u ? 2048 : 256 + (int32_t)(160u - per) * 1792 / 120;   /* Q8: x1 .. x8 */
+    q = s * m8 * range / 127 + jr_kfrac[j];
+    n = q / 256;                                        /* (towards 0: the fraction keeps the sign of the turn) */
+    jr_kfrac[j] = q - n * 256;
+    if (!n && per >= 160u)
+        n = s > 0 ? 1 : -1;                             /* (a click at a time always moves) */
+    return n;
+}
+
+/* the knobs' values glide: a jump of several steps (a fast turn) reaches its target at JR_GLR steps a ms (~25 ms for
+ * 6), so FREQ and the rest sweep instead of stepping. The target is what the screen shows and what the next turn
+ * starts from; another patch drops what is left (jr_cur) */
+#define JR_GLR 77                      /* Q8 steps a ms: 0.3 */
+static struct { uint8_t on, id; int16_t to; } jr_gl[4];
+static uint16_t jr_gl_of = 0xFFFF;
+static uint32_t jr_gl_ms;
+static int32_t jr_gl_acc;
+static int32_t jr_target(const track_t *t, uint32_t id)
+{
+    uint32_t k;
+    for (k = 0; k < 4u; k++)
+        if (jr_gl[k].on && jr_gl[k].id == id && jr_gl_of == jr_cur(t))
+            return jr_gl[k].to;
+    return t->p[id];
+}
+static void jr_glide_flush(track_t *t)                  /* every value at its target now (WRITE: as the screen says) */
+{
+    uint32_t k;
+    for (k = 0; k < 4u; k++)
+        if (jr_gl[k].on) {
+            if (jr_gl_of == jr_cur(t))
+                jr_put(t, jr_gl[k].id, jr_gl[k].to);
+            jr_gl[k].on = 0;
+        }
+}
+static void jr_glide(track_t *t, uint32_t id, int32_t v)
+{
+    uint32_t k, f = 4u;
+    if (jr_gl_of != jr_cur(t)) {
+        for (k = 0; k < 4u; k++)
+            jr_gl[k].on = 0;
+        jr_gl_of = (uint16_t)jr_cur(t);
+    }
+    for (k = 0; k < 4u; k++) {
+        if (jr_gl[k].on && jr_gl[k].id == id)
+            break;
+        if (!jr_gl[k].on && f == 4u)
+            f = k;
+    }
+    if (k == 4u) {
+        if (f == 4u) {                                  /* (four at once: the first one lands now) */
+            jr_put(t, jr_gl[0].id, jr_gl[0].to);
+            f = 0;
+        }
+        k = f;
+    }
+    if (!jr_gl[0].on && !jr_gl[1].on && !jr_gl[2].on && !jr_gl[3].on)
+        jr_gl_ms = fm1_ms, jr_gl_acc = 0;
+    jr_gl[k].on = 1;
+    jr_gl[k].id = (uint8_t)id;
+    jr_gl[k].to = (int16_t)v;
+    jr_dirty = 1;
+    jr_dirty_of = (uint16_t)jr_cur(t);
+}
+static void jr_glide_run(void)                          /* every pass of jr_poll */
+{
+    track_t *t = TSEL;
+    uint32_t k, now = fm1_ms;
+    int32_t n;
+    if (!(jr_gl[0].on | jr_gl[1].on | jr_gl[2].on | jr_gl[3].on))
+        return;
+    if (jr_gl_of != jr_cur(t)) {                        /* another patch: nothing left to glide */
+        for (k = 0; k < 4u; k++)
+            jr_gl[k].on = 0;
+        return;
+    }
+    jr_gl_acc = clamp(jr_gl_acc + (int32_t)(now - jr_gl_ms) * JR_GLR, 0, 8 << 8);
+    jr_gl_ms = now;
+    n = jr_gl_acc >> 8;
+    if (!n)
+        return;
+    jr_gl_acc &= 255;
+    for (k = 0; k < 4u; k++)
+        if (jr_gl[k].on) {
+            int32_t c = t->p[jr_gl[k].id], st = clamp(jr_gl[k].to - c, -n, n);
+            jr_put(t, jr_gl[k].id, c + st);
+            if (c + st == jr_gl[k].to)
+                jr_gl[k].on = 0;
+        }
+}
+
+/* a track parameter: s detents (accelerated, knob j), within [lo, hi] (lo > min: the depths, one way only); a
+ * continuous one glides there */
+static void jr_step(track_t *t, const char *name, uint32_t id, int32_t s, uint32_t j, int32_t lo)
 {
     const param_desc_t *d = track_desc(t, id);
     int32_t lo2 = lo > d->min ? lo : d->min;
-    int32_t v = clamp(t->p[id] + (d->fmt == F_ENUM ? s : accel(role, s, d->max - lo2)), lo2, d->max);
-    jr_put(t, id, v);
-    jr_say(name, d, v);
+    int32_t v = clamp(jr_target(t, id) + (d->fmt == F_ENUM ? s : jr_kaccel(j, s, d->max - lo2)), lo2, d->max);
+    if (d->fmt == F_ENUM)
+        jr_put(t, id, v);
+    else
+        jr_glide(t, id, v);
+    if (d->fmt == F_ENUM)
+        jr_say(name, d, v);
+    else
+        jr_say10(name, v, lo2, d->max);
 }
 
 /* a global parameter (the delay and reverb settings, TUNE): the same, on song.g */
-static void jr_gstep(const char *name, uint32_t id, int32_t s, uint32_t role)
+static void jr_gstep(const char *name, uint32_t id, int32_t s, uint32_t j)
 {
     const param_desc_t *d = &GP[id];
-    int32_t v = clamp(song.g[id] + (d->fmt == F_ENUM ? s : accel(role, s, d->max - d->min)), d->min, d->max);
+    int32_t v = clamp(song.g[id] + (d->fmt == F_ENUM || id == G_TUNE ? s : jr_kaccel(j, s, d->max - d->min)), d->min,
+                      d->max);
     song.g[id] = (int16_t)v;
-    jr_say(name, d, v);
+    if (d->fmt == F_ENUM || id == G_TUNE)
+        jr_say(name, d, v);
+    else
+        jr_say10(name, v, d->min, d->max);
 }
 
-static void jr_turn(uint32_t j, int32_t s, uint32_t role)
+static void jr_turn(uint32_t j, int32_t s)
 {
     track_t *t = TSEL;
+    uint32_t role = j;                                  /* (the knob: jr_kaccel's timing) */
     jr_view = 1;
     jr_hot = (uint8_t)j;
     jr_view_t = JR_VIEW_T;
     if (jr_page == JR_VCF) {
         if (JR_IV[j] == P_ED_FLT) {                     /* ENV: the amount; its sign is the ENV +/- pad */
-            int32_t neg = t->p[P_ED_FLT] < 0, m = neg ? -t->p[P_ED_FLT] : t->p[P_ED_FLT];
-            m = clamp(m + accel(role, s, 64), 0, neg ? 64 : 63);
-            jr_put(t, P_ED_FLT, neg ? -m : m);
-            jr_say(neg ? "ENV -" : "ENV", track_desc(t, P_ED_FLT), m);
+            int32_t e = jr_target(t, P_ED_FLT), neg = e < 0, m = neg ? -e : e;
+            m = clamp(m + jr_kaccel(role, s, 64), 0, neg ? 64 : 63);
+            jr_glide(t, P_ED_FLT, neg ? -m : m);
+            jr_say10(neg ? "ENV -" : "ENV", m, 0, 64);
             return;
         }
         jr_step(t, JR_NV[j], JR_IV[j], s, role, JR_IV[j] == P_LD_FLT ? 0 : -32768);
@@ -154,20 +304,23 @@ static void jr_turn(uint32_t j, int32_t s, uint32_t role)
     }
     if (jr_page == JR_FX) {
         switch (j) {
-        case 0: {                                       /* VOLUME: the overall level (smk_input.h smk_master) */
-            char v[8];
-            smk_master = clamp(smk_master + s * 24, 0, 1023);
-            fmt_int(v, smk_master * 100 / 1023);
-            str_cpy(v + str_len(v), "%", sizeof v - str_len(v));
-            str_cpy(jr_name, "VOLUME", sizeof jr_name);
-            str_cpy(jr_val, v, sizeof jr_val);
+        case 0:                                         /* VOLUME: the overall level (smk_input.h smk_master) */
+            smk_master = clamp(smk_master + jr_kaccel(role, s, 1023), 0, 1023);
+            jr_say10("VOLUME", smk_master, 0, 1023);
+            return;
+        case 1: {                                       /* REV TYPE: ROOM HALL SPRING, size and damping fixed */
+            int32_t k = clamp(jr_rtype() + (s > 0 ? 1 : -1), 0, 2);
+            song.g[G_RTYPE] = JR_RTG[k];
+            song.g[G_RSIZE] = JR_RSZ[k];
+            song.g[G_RDAMP] = JR_RDP[k];
+            str_cpy(jr_name, JR_NF[1], sizeof jr_name);
+            str_cpy(jr_val, JR_RTN[k], sizeof jr_val);
             return;
         }
-        case 1: jr_step(t, JR_NF[1], P_REV, s, role, 0); return;
-        case 2: jr_gstep(JR_NF[2], G_RSIZE, s, role); return;
-        case 3: jr_step(t, JR_NF[3], P_DLY, s, role, 0); return;
-        case 4: jr_gstep(JR_NF[4], G_DTIME, s, role); return;
-        case 5: jr_gstep(JR_NF[5], G_DFDBK, s, role); return;
+        case 2: jr_step(t, JR_NF[2], P_REV, s, role, 0); return;
+        case 3: jr_gstep(JR_NF[3], G_JDTYPE, s > 0 ? 1 : -1, role); return;
+        case 4: jr_gstep(JR_NF[4], G_JDTIME, s, role); return;
+        case 5: jr_step(t, JR_NF[5], P_DLY, s, role, 0); return;
         case 6: jr_step(t, JR_NF[6], P_DIST, s, role, 0); return;
         default: jr_step(t, JR_NF[7], P_ITYPE, s, role, 0); return;
         }
@@ -198,7 +351,7 @@ static void jr_knobs(void)
     for (j = 0; j < 8u; j++) {
         int32_t s = j ? panel_enc(ROLE[j]) : fm1_enc_take(SMK_ENC_MASTER);
         if (s)
-            jr_turn(j, s, ROLE[j]);
+            jr_turn(j, s);                              /* (jr_kaccel: the Jr-106's own acceleration) */
     }
 }
 
@@ -269,6 +422,7 @@ static void jr_store(uint32_t k)
     track_t *t = TSEL;
     char n[17], l[4];
     int rc;
+    jr_glide_flush(t);                                  /* (the values as the screen shows them) */
     jr_name_of(jr_cur(t), n);
     n[12] = 0;                                          /* (a user slot's name: 12 characters) */
     rc = up_store(k, n);
@@ -276,6 +430,7 @@ static void jr_store(uint32_t k)
     jr_label(JR_NFACT + k, l);
     if (rc == 0 || rc == 3) {
         t->user = (uint8_t)(k + 1u);
+        jr_caught_of = (uint16_t)jr_cur(t);             /* (the same sound, now a U slot: the faders stay on it) */
         jr_dirty = 0;
         jr_group = 4;
         jr_bank = (uint8_t)(k / 8u);
@@ -396,19 +551,43 @@ static void jr_pad(uint32_t p)
         uint32_t i;
         for (i = 0; i < 4u; i++)
             jr_put(t, P_ATK + i, JR_FADER(i));
+        jr_caught = 0x0F;                               /* (all four have it now) */
+        jr_caught_of = (uint16_t)jr_cur(t);
         ui_message("MANUAL: ADSR FROM THE FADERS");
         break;
     }
     }
 }
 
-/* fader i in the ENV bank (main.c smk_faders) */
+/* another patch (by any path): no fader has its ADSR yet */
+static void jr_catch_check(const track_t *t)
+{
+    uint32_t cur = jr_cur(t);
+    if (cur != jr_caught_of) {
+        jr_caught = 0;
+        jr_caught_of = (uint16_t)cur;
+    }
+}
+
+/* fader i in the ENV bank (main.c smk_faders): it takes over the patch's value once it reaches it (crosses it, or
+ * stands within 2 of it), each fader on its own; until then it moves only its own line on the envelope view */
 static void jr_fader(uint32_t i, uint32_t v)
 {
     static const char *const N[4] = {"ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
     track_t *t = TSEL;
-    jr_put(t, P_ATK + i, (int32_t)v);
-    jr_say(N[i], track_desc(t, P_ATK + i), (int32_t)v);
+    uint32_t p = (uint32_t)clamp(t->p[P_ATK + i], 0, 127), w = jr_fpos[i];
+    jr_catch_check(t);
+    if (!((jr_caught >> i) & 1u) &&
+        ((w != 0xFFu && ((w <= p && v >= p) || (w >= p && v <= p))) || (v + 2u >= p && v <= p + 2u)))
+        jr_caught |= (uint8_t)(1u << i);
+    jr_fpos[i] = (uint8_t)v;
+    if ((jr_caught >> i) & 1u) {
+        jr_put(t, P_ATK + i, (int32_t)v);
+        jr_say10(N[i], (int32_t)v, 0, 127);
+    } else {                                            /* not yet: where it has to go */
+        jr_say10(N[i], (int32_t)p, 0, 127);
+        str_cpy(jr_name + str_len(jr_name), v < p ? " UP" : " DOWN", sizeof jr_name - str_len(jr_name));
+    }
     jr_view = 2;
     jr_hot = (uint8_t)i;
     jr_view_t = JR_VIEW_T;
@@ -471,6 +650,7 @@ static int jr_poll(uint32_t *kb, uint32_t *home, uint32_t *pressed, int32_t *lr)
     for (p = 0; hits; p++, hits >>= 1)
         if (hits & 1u)
             jr_pad(p);
+    jr_glide_run();                                     /* (the knobs' values on their way) */
     jr_knobs();
     return 1;
 }
@@ -668,10 +848,12 @@ static int32_t jr_norm(const track_t *t, uint32_t j)
         if (id == P_ED_FLT)
             return (t->p[P_ED_FLT] < 0 ? -t->p[P_ED_FLT] : t->p[P_ED_FLT]) * 100 / 64;
     } else if (jr_page == JR_FX) {
-        static const uint8_t G[8] = {0, 0, G_RSIZE, 0, G_DTIME, G_DFDBK, 0, 0};
-        static const uint8_t P[8] = {0, P_REV, 0, P_DLY, 0, 0, P_DIST, P_ITYPE};
+        static const uint8_t G[8] = {0, 0, 0, G_JDTYPE, G_JDTIME, 0, 0, 0};
+        static const uint8_t P[8] = {0, 0, P_REV, 0, 0, P_DLY, P_DIST, P_ITYPE};
         if (j == 0u)
             return clamp(smk_master, 0, 1023) * 100 / 1023;
+        if (j == 1u)
+            return jr_rtype() * 50;
         if (G[j]) {
             d = &GP[G[j]];
             v = clamp(song.g[G[j]], d->min, d->max);
@@ -724,7 +906,7 @@ static void jr_center_knobs(void)
 {
     static const char *const L[JR_NPAGE][8] = {{"FRQ", "RES", "ENV", "KYB", "LFO", "HPF", "RTE", "DLY"},
                                                {"LFO", "PWM", "SUB", "NOI", "LVL", "POR", "TUN", ""},
-                                               {"VOL", "REV", "SIZ", "DLY", "TIM", "FBK", "DRV", "INS"}};
+                                               {"VOL", "RTY", "REV", "DTY", "TIM", "DLY", "DRV", "INS"}};
     const track_t *t = TSEL;
     uint32_t pg = jr_page % JR_NPAGE, k;
     uint16_t col = JR_PAGEC[pg];
@@ -742,19 +924,44 @@ static void jr_center_knobs(void)
     }
 }
 
+/* an envelope's four segments: v = A D S R (0..127), its colour; hot: the segment drawn thicker (-1 none) */
+static void jr_env_line(const int32_t *v, uint16_t c, int32_t hot)
+{
+    int32_t a = 6 + v[0] * 50 / 127, d = 6 + v[1] * 50 / 127, r = 6 + v[3] * 50 / 127;
+    int32_t top = 22, bot = 92, s = bot - v[2] * (bot - top) / 127;
+    int32_t x0 = 12, x1 = x0 + a, x2 = x1 + d, x3 = 228 - r, x4 = 228;
+    cv_line_t(x0, bot, x1, top, c, hot == 0 ? 3 : 2);
+    cv_line_t(x1, top, x2, s, c, hot == 1 ? 3 : 2);
+    cv_line_t(x2, s, x3, s, c, hot == 2 ? 3 : 2);
+    cv_line_t(x3, s, x4, bot, c, hot == 3 ? 3 : 2);
+}
+
+/* the envelope view: the patch's ADSR in grey, the faders' in colour (one line where they have it), and under it
+ * A D S R, an arrow by each fader still to reach the patch's value (the way to move it) */
 static void jr_center_env(void)
 {
+    static const char *const L[4] = {"A", "D", "S", "R"};
     const track_t *t = TSEL;
-    int32_t a = 6 + t->p[P_ATK] * 50 / 127, d = 6 + t->p[P_DEC] * 50 / 127, r = 6 + t->p[P_REL] * 50 / 127;
-    int32_t top = 22, bot = 92, s = bot - t->p[P_SUS] * (bot - top) / 127;
-    int32_t x0 = 12, x1 = x0 + a, x2 = x1 + d, x3 = 228 - r, x4 = 228;
+    int32_t pv[4], fv[4], k, y;
+    jr_catch_check(t);
+    for (k = 0; k < 4; k++) {
+        pv[k] = clamp(t->p[P_ATK + k], 0, 127);
+        fv[k] = (jr_caught >> k) & 1u ? pv[k] : clamp(JR_FADER(k), 0, 127);
+    }
     cv_text(10, 4, &AF_M, jr_name, JR_WHITE);
     cv_text_r(232, 4, &AF_M, jr_val, JR_AMBER, JR_BLACK);
-    cv_rect(8, bot, 224, 1, JR_TRACK);
-    cv_line_t(x0, bot, x1, top, jr_hot == 0u ? JR_AMBER : JR_WHITE, jr_hot == 0u ? 3 : 2);
-    cv_line_t(x1, top, x2, s, jr_hot == 1u ? JR_AMBER : JR_WHITE, jr_hot == 1u ? 3 : 2);
-    cv_line_t(x2, s, x3, s, jr_hot == 2u ? JR_AMBER : JR_WHITE, jr_hot == 2u ? 3 : 2);
-    cv_line_t(x3, s, x4, bot, jr_hot == 3u ? JR_AMBER : JR_WHITE, jr_hot == 3u ? 3 : 2);
+    cv_rect(8, 92, 224, 1, JR_TRACK);
+    if (jr_caught != 0x0Fu)
+        jr_env_line(pv, JR_GRAY, -1);                   /* the patch's */
+    jr_env_line(fv, JR_AMBER, jr_hot < 4u ? (int32_t)jr_hot : -1);   /* the faders' */
+    for (k = 0; k < 4; k++) {
+        int32_t cx = 30 + k * 58, caught = (jr_caught >> k) & 1u;
+        cv_text(cx - 12, 96, &AF_S, L[k], caught ? JR_WHITE : JR_GRAY);
+        if (caught)
+            continue;
+        for (y = 0; y < 6; y++)                         /* the arrow: up (the fader under the value) or down */
+            cv_rect(cx + 6 - (fv[k] < pv[k] ? y : 5 - y), 99 + y, 1 + 2 * (fv[k] < pv[k] ? y : 5 - y), 1, JR_AMBER);
+    }
 }
 
 /* the 8 patches of the bank chosen (PATCH), or the 8 U slots of the bank chosen (WRITE: red) */

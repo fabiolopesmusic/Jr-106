@@ -1581,6 +1581,7 @@ static void ui_input(void)
 {
     uint32_t pressed = fm1_input_edges(0), notes = fm1_input_note_edges(), now = fm1_ticks(), id, b, k;
     uint32_t home, rec, save;
+    int jrown;                                          /* the Jr-106 owns the knobs this pass (jr_poll) */
     uint32_t oct;
     uint32_t lay, combo = 0, lytap, lkeys, glo, kq = 0;
     int32_t s, sel = 0, ks[4] = {0, 0, 0, 0};
@@ -1631,8 +1632,9 @@ static void ui_input(void)
         ui_message("KEPT");
     }
     home = btn_hold(&ui.home_t0, B_HOME, now, 1);
+    jrown = 0;                                          /* (the Jr-106 owns the knobs this pass: none read below) */
 #if JR106 && BOARD_SMK37
-    (void)jr_poll(&smk_kb, &home, &pressed, &smk_lr);   /* Jr-106: pads, knobs, KNOB BANK, PATCH, < > (jr106.c) */
+    jrown = jr_poll(&smk_kb, &home, &pressed, &smk_lr);   /* Jr-106: pads, knobs, KNOB BANK, PATCH, < > (jr106.c) */
 #endif
     rec = btn_hold(&ui.rec_t0, B_REC, now, 0);          /* (a tap; held, the REC layer: ui_layer.c) */
     save = btn_hold(&ui.save_t0, B_SAVE, now, !ui.menu && !ui.confirm);   /* held: UNDO (ui.c undo_swap) */
@@ -1895,7 +1897,9 @@ static void ui_input(void)
      * pass runs, so one landing after the layer's read went to the page as well: KNOB 1..4 edited the layer's control
      * and the page under it (HOME's sound, motion recorded), PRESETS could load a sound. They stay for the next pass */
     kq |= lay;
-    if (!lay && (s = panel_enc(EN_PRESET)) != 0) {
+    if (!lay && !jrown && (s = panel_enc(EN_PRESET)) != 0) {   /* (jrown: a detent that lands after jr_poll's read
+                                                         * waits for the next pass, as the layers' do: K4 is DELAY
+                                                         * TYPE there, it must not load a patch) */
 #if JR106
         if (jr_track())                                 /* Jr-106: on a JUNO track PRESETS steps the Juno's */
             jr_patch_step(s);                           /* patches only (never to another engine) */
@@ -1903,9 +1907,9 @@ static void ui_input(void)
 #endif
             presets_turn(s);
     }
-    if (!lay && (s = panel_enc(EN_ALGO)) != 0)     /* ALGORITHM: the selected track, on every page */
+    if (!lay && !jrown && (s = panel_enc(EN_ALGO)) != 0)   /* ALGORITHM: the selected track, on every page */
         track_select((uint32_t)clamp((int32_t)song.sel + (s > 0 ? 1 : -1), 0, NTRK - 1));
-    if ((s = glo ? sel : panel_enc(EN_SELECT)) != 0) {   /* SELECT knob = global tempo; */
+    if ((s = glo ? sel : jrown ? 0 : panel_enc(EN_SELECT)) != 0) {   /* SELECT knob = global tempo; */
         if (!glo && sel_mode() >= SEL_MODW) {         /* MENU > SELECT MODW / VEL (1.5.6, #84): it plays */
             sel_play(sel_mode(), s);
         } else if (!glo && sel_mode() == SEL_PAGE) {   /* MENU > SELECT PAGE (1.5.5, #188): the pages, a detent
@@ -1924,7 +1928,7 @@ static void ui_input(void)
             lock_ms = fm1_ms | 1u;
         }
     }
-    for (k = 0; k < 4u && !kq; k++) {
+    for (k = 0; k < 4u && !kq && !jrown; k++) {
         const page_t *pg = cur_page();
         int16_t *hv;
         uint64_t held;

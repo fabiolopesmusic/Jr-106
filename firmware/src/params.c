@@ -54,6 +54,9 @@ static const char *const N_ROUTE[] = {"CH1-4", "SEL", "CH5-8", "CH9-12", "CH13-1
 static const char *const N_NOTE[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 static const char *const N_DASH[] = {"--"};
 static const char *const N_RTYPE[] = {"ROOM", "SPRING", "HALL"};   /* G_RTYPE: the reverb bus's model (fx.c) */
+#if FELUCCA_JUNO
+static const char *const N_JDTYPE[] = {"MONO", "PING-PONG", "STEREO", "ANALOG"};   /* Jr-106: G_JDTYPE */
+#endif
 static const char *const N_GO[] = {"--", "GO"};
 static const char *const N_SLCR[] = {"OFF", "GATE", "STUT"};             /* SL_OFF .. SL_STUT (slicer.c) */
 static const char *const N_SLDIV[] = {"1/8", "1/16", "1/32", "8T", "16T", "32T"};   /* SL_DEN */
@@ -221,8 +224,13 @@ static const param_desc_t GP[G_COUNT] = {
     /* inert: they set the GM drum part (level, reverb send), which is gone (drums are the DRUM engine
      * on any part). On no page; kept so the ids and G_COUNT, which the project format and the
      * editor protocol depend on, do not move */
+#if FELUCCA_JUNO
+    [G_DRLVL] = PE("DTYPE", N_JDTYPE, 0),       /* Jr-106: G_JDTYPE, its delay's type (fx.c jr_delay) */
+    [G_DRREV] = PD("DTIME", F_INT, 0, 127, 70), /* Jr-106: G_JDTIME, its time 0..127 (20 ms .. 1.4 s; 70: ~210 ms) */
+#else
     [G_DRLVL] = PD("-", F_INT, 0, 0, 0),
     [G_DRREV] = PD("-", F_INT, 0, 0, 0),
+#endif
 };
 
 static const param_desc_t *track_desc(const track_t *t, uint32_t id)

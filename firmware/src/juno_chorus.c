@@ -8,7 +8,7 @@
  *   ~9.6 kHz (the BBD's filter). Mono in (the sum of the voices), stereo out. */
 #define JCH_LEN 512u                                  /* > 5.43 ms at 44.1 kHz (240 samples) */
 typedef struct {
-    int16_t buf[JCH_LEN];
+    int32_t buf[JCH_LEN];                             /* (32 bits: six loud voices summed never clip the line) */
     uint32_t w, ph;
     int32_t lp[2][2];
     int32_t l[CTL], r[CTL];                           /* the block's output (fx.c mix_part) */
@@ -30,7 +30,7 @@ static void juno_chorus(juno_chorus_t *c, uint32_t mode, const int32_t *in, int3
     for (i = 0; i < n; i++) {
         int32_t lfo, tap;
         int32_t x = in[i];
-        c->buf[c->w & (JCH_LEN - 1u)] = (int16_t)clamp(x >> 1, -32768, 32767);
+        c->buf[c->w & (JCH_LEN - 1u)] = x >> 1;
         c->ph += INC[mode];
         if (mode == 3u)
             lfo = osc_sine(c->ph);                     /* -32767 .. 32767 */
@@ -43,10 +43,10 @@ static void juno_chorus(juno_chorus_t *c, uint32_t mode, const int32_t *in, int3
             int32_t a = c->buf[(c->w - di) & (JCH_LEN - 1u)];
             int32_t b = c->buf[(c->w - di - 1u) & (JCH_LEN - 1u)];
             int32_t wet = (a + (((b - a) * f) >> 8)) << 1;
-            c->lp[tap][0] += ((wet - c->lp[tap][0]) * 24445) >> 15;          /* ~9.6 kHz */
-            c->lp[tap][1] += ((c->lp[tap][0] - c->lp[tap][1]) * 24445) >> 15;
+            c->lp[tap][0] += ((wet - c->lp[tap][0]) >> 5) * 24445 >> 10;   /* ~9.6 kHz (>> 5 first: six loud voices fit) */
+            c->lp[tap][1] += ((c->lp[tap][0] - c->lp[tap][1]) >> 5) * 24445 >> 10;
             wet = c->lp[tap][1];
-            wet = ((x >> 1) * 14140 + (wet >> 1) * 20594) >> 14;              /* 0.43 dry + 0.63 wet */
+            wet = ((x >> 5) * 14140 + (wet >> 5) * 20594) >> 10;              /* 0.43 dry + 0.63 wet (>> 5 first: fits) */
             if (tap)
                 r[i] = wet;
             else

@@ -728,6 +728,11 @@ static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
             if (t->engine != ENGI_JUNO)
                 m.envq15 = e->ownenv ? 0 : env;
 #endif
+#if FELUCCA_JUNO
+            if (t->engine == ENGI_JUNO)                 /* Jr-106: no velocity, as the Juno-106 (every key full) */
+                m.amp1 = mulq15(env, 127 * 258);
+            else
+#endif
             m.amp1 = e->ownenv ? env : mulq15(env, v->vel * 258);
             if (p[P_LD_AMP])
                 m.amp1 = mulq15(m.amp1, 32767 - mulq15(p[P_LPOL] ? lfo : (lfo + 32768) >> 1, p[P_LD_AMP] * 258));
